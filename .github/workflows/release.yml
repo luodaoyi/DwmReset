@@ -1,0 +1,65 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-latest
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.16.0
+
+      - name: Check formatting
+        run: zig fmt --check build.zig main.zig
+
+      - name: Build Windows executable
+        run: zig build -Dtarget=x86_64-windows-gnu -j4 --summary all
+
+      - name: Publish latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $references = gh api "repos/$env:GH_REPO/git/matching-refs/tags/latest" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not query the latest tag' }
+          $matching = @($references | Where-Object ref -eq 'refs/tags/latest')
+          if ($matching.Count -eq 0) {
+            gh api --method POST "repos/$env:GH_REPO/git/refs" -f ref=refs/tags/latest -f "sha=$env:GITHUB_SHA"
+          } else {
+            gh api --method PATCH "repos/$env:GH_REPO/git/refs/tags/latest" -f "sha=$env:GITHUB_SHA" -F force=true
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not update the latest tag' }
+
+          $releases = gh release list --json tagName | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not query releases' }
+          $notes = "主分支最新构建。提交：$env:GITHUB_SHA"
+          if (@($releases | Where-Object tagName -eq 'latest').Count -eq 0) {
+            gh release create latest zig-out/bin/DwmReset.exe --verify-tag --title Latest --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the latest release' }
+          } else {
+            gh release upload latest zig-out/bin/DwmReset.exe --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Could not upload DwmReset.exe' }
+            gh release edit latest --title Latest --notes $notes --target $env:GITHUB_SHA --latest
+            if ($LASTEXITCODE -ne 0) { throw 'Could not update the latest release' }
+          }

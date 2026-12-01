@@ -1,0 +1,8 @@
+.zig-cache/
+.zig-global-cache/
+zig-out/
+legacy/
+standalone-check/
+*.json
+*.png
+使用说明.txt
